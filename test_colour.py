@@ -116,7 +116,7 @@ M = [[0, 2],
 n = 2
 
 def T(x, y):
-  val = M[y%n][x%n]   
+  val = M[y%n][x%n]
 
 
 def render_wheel(mode_name, val_v):
