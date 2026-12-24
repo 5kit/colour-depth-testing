@@ -1,0 +1,108 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Colour Encoding Explorer</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main class="app">
+    <header>
+        <div>
+            <h1>Colour Encoding Explorer</h1>
+            <p>Compare RGB colour formats using WebGL</p>
+        </div>
+        <span class="gpu-status" id="gpuStatus">Initialising WebGL...</span>
+    </header>
+
+    <section class="workspace">
+
+        <div class="visual-panel">
+            <div class="canvas-container">
+                <canvas id="glCanvas"></canvas>
+                <div class="divider" id="divider">
+                    <div class="divider-handle"></div>
+                </div>
+                <div class="canvas-label left-label" id="leftLabel">RGB222+2</div>
+                <div class="canvas-label right-label" id="rightLabel">RGB565</div>
+            </div>
+            <div class="canvas-footer">
+                <span>Move cursor to inspect colours</span>
+                <span>Drag divider to compare</span>
+            </div>
+        </div>
+
+        <aside class="sidebar">
+
+            <section class="panel">
+                <h2>Comparison</h2>
+
+                <div class="control">
+                    <label for="leftMode">Left format</label>
+                    <select id="leftMode"></select>
+                </div>
+
+                <div class="control">
+                    <label for="rightMode">Right format</label>
+                    <select id="rightMode"></select>
+                </div>
+
+                <div class="control">
+                    <label>
+                        HSV Value
+                        <span id="valueOutput">100%</span>
+                    </label>
+                    <input type="range" id="valueSlider"
+                           min="0" max="100" value="100">
+                </div>
+
+                <div class="control">
+                    <label>
+                        Divider position
+                        <span id="splitOutput">50%</span>
+                    </label>
+                    <input type="range" id="splitSlider"
+                           min="2" max="98" value="50">
+                </div>
+
+                <div class="toggles">
+                    <label>
+                        <input type="checkbox" id="splitToggle" checked>
+                        Split view
+                    </label>
+                    <label>
+                        <input type="checkbox" id="ditherToggle" checked>
+                        Dithering
+                    </label>
+                </div>
+            </section>
+
+            <section class="panel inspector">
+                <h2>Pixel Inspector</h2>
+
+                <div class="swatches">
+                    <div id="leftSwatch"></div>
+                    <div id="rightSwatch"></div>
+                </div>
+
+                <div class="info-grid">
+                    <span>Position</span><code id="position">—</code>
+                    <span>HSV</span><code id="hsv">—</code>
+                    <span>Format</span><code id="format">—</code>
+                    <span>RGB</span><code id="rgb">—</code>
+                    <span>HEX</span><code id="hex">—</code>
+                    <span>RGB bits</span><code id="bits">—</code>
+                    <span>Encoded</span><code id="encoded">—</code>
+                </div>
+            </section>
+
+        </aside>
+    </section>
+</main>
+
+<script src="main.js"></script>
+</body>
+</html>
