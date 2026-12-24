@@ -1,6 +1,7 @@
 
 import pygame
 import sys
+import numpy as np
 from tkinter import Tk, filedialog
 from PIL import Image
 
@@ -18,99 +19,200 @@ pygame.display.set_caption("RGB222 + Magnitude Image Compression Tester")
 font = pygame.font.SysFont("consolas", 17)
 small_font = pygame.font.SysFont("consolas", 13)
 
-LEVELS = (
-    (0, 21, 42, 63),
-    (0, 42, 84, 127),
-    (0, 63, 127, 191),
-    (0, 85, 170, 255)
-)
+LEVELS = np.array([
+    [0, 21, 42, 63],
+    [0, 42, 84, 127],
+    [0, 63, 127, 191],
+    [0, 85, 170, 255]
+], dtype=np.float32)
 
 
+# --------------------------------------------------
+# Bayer matrix generation
+# --------------------------------------------------
 
-def mapCol1(value):
-    R = value & 3
-    G = (value >> 2) & 3
-    B = (value >> 4) & 3
-    mag = (value >> 6) & 3
+def generate_bayer(n):
+    if n == 1:
+        return np.array([[0]], dtype=np.float32)
 
-    scale = 63 + (64 * mag)
+    half = generate_bayer(n // 2)
 
-    return (
-        (R * scale) // 3,
-        (G * scale) // 3,
-        (B * scale) // 3
+    return np.block([
+        [4 * half,     4 * half + 2],
+        [4 * half + 3, 4 * half + 1]
+    ])
+
+
+BAYER_SIZE = 4
+BAYER_N = generate_bayer(BAYER_SIZE)
+
+# Normalised thresholds in range [-0.5, 0.5]
+BAYER_THRESHOLDS = (
+    (BAYER_N + 0.5) / (BAYER_SIZE ** 2)
+) - 0.5
+
+DITHER_STRENGTH = 32.0
+
+
+# --------------------------------------------------
+# Vectorised encoder
+# --------------------------------------------------
+
+def encode_array(pixels):
+    """
+    Vectorised RGB222+MAG encoder.
+
+    pixels: (height, width, 3) float32 array
+    returns: (height, width) uint8 array
+    """
+
+    # Shape: (H, W, 1, 3, 1)
+    pixels = pixels[:, :, None, :, None]
+
+    # Compare each channel against all four levels
+    # Shape: (H, W, 4 magnitudes, 3 channels, 4 levels)
+    differences = (
+        pixels -
+        LEVELS[None, None, :, None, :]
     )
 
-def mapCol(value):
-    R = value & 3
-    G = (value >> 2) & 3
-    B = (value >> 4) & 3
-    mag = value >> 6
+    squared_errors = differences ** 2
 
-    return (
-        LEVELS[mag][R],
-        LEVELS[mag][G],
-        LEVELS[mag][B]
+    # Find best level for each channel and magnitude
+    # Shape: (H, W, 4, 3)
+    best_channels = np.argmin(squared_errors, axis=-1)
+
+    # Recover corresponding channel values
+    magnitude_indices = np.arange(4)[None, None, :, None]
+
+    selected_levels = LEVELS[
+        magnitude_indices,
+        best_channels
+    ]
+
+    # Total RGB error for each magnitude
+    # Shape: (H, W, 4)
+    errors = np.sum(
+        (pixels[:, :, 0, :, 0][:, :, None, :] - selected_levels) ** 2,
+        axis=-1
     )
 
-def encode(r, g, b):
-    best_error = float("inf")
-    best_value = 0
+    # Select magnitude with lowest total error
+    # Shape: (H, W)
+    best_magnitude = np.argmin(errors, axis=-1)
 
-    for mag in range(4):
-        error = 0
-        channels = (r, g, b)
+    # Select corresponding RGB channel indices
+    h, w = best_magnitude.shape
 
-        for i, channel in enumerate(channels):
-            best_channel = min(
-                range(4),
-                key=lambda c: (channel - LEVELS[mag][c]) ** 2
+    best_rgb = best_channels[
+        np.arange(h)[:, None],
+        np.arange(w)[None, :],
+        best_magnitude
+    ]
+
+    red = best_rgb[:, :, 0].astype(np.uint8)
+    green = best_rgb[:, :, 1].astype(np.uint8)
+    blue = best_rgb[:, :, 2].astype(np.uint8)
+
+    # Pack into one byte:
+    # MM BBBB GG RR -> MM BB GG RR
+    encoded = (
+        (best_magnitude.astype(np.uint8) << 6) |
+        (blue << 4) |
+        (green << 2) |
+        red
+    )
+
+    return encoded
+
+
+# --------------------------------------------------
+# Vectorised decoder
+# --------------------------------------------------
+
+def decode_array(encoded):
+    """
+    Convert packed RGB222+2 bytes back into RGB888.
+    """
+
+    red = encoded & 3
+    green = (encoded >> 2) & 3
+    blue = (encoded >> 4) & 3
+    magnitude = encoded >> 6
+
+    rgb = np.empty(
+        (*encoded.shape, 3),
+        dtype=np.uint8
+    )
+
+    rgb[:, :, 0] = LEVELS[magnitude, red]
+    rgb[:, :, 1] = LEVELS[magnitude, green]
+    rgb[:, :, 2] = LEVELS[magnitude, blue]
+
+    return rgb
+
+
+# --------------------------------------------------
+# Image compression
+# --------------------------------------------------
+
+def compress_image(image, dithering=False):
+
+    # PIL -> NumPy
+    pixels = np.asarray(
+        image.convert("RGB"),
+        dtype=np.float32
+    ).copy()
+
+    height, width, _ = pixels.shape
+
+    if dithering:
+
+        # Generate tiled Bayer threshold matrix
+        thresholds = np.tile(
+            BAYER_THRESHOLDS,
+            (
+                (height + BAYER_SIZE - 1) // BAYER_SIZE,
+                (width + BAYER_SIZE - 1) // BAYER_SIZE
             )
+        )[:height, :width]
 
-            difference = channel - LEVELS[mag][best_channel]
-            error += difference * difference
+        # Apply identical adjustment to RGB channels
+        adjustment = (
+            thresholds[:, :, None] * DITHER_STRENGTH
+        )
 
-            best_value |= 0  # No operation; encoding assembled below
+        pixels = np.clip(
+            pixels + adjustment,
+            0,
+            255
+        )
 
-            if i == 0:
-                red = best_channel
-            elif i == 1:
-                green = best_channel
-            else:
-                blue = best_channel
+    # Vectorised encoding
+    encoded = encode_array(pixels)
 
-        if error < best_error:
-            best_error = error
-            best_value = (
-                (mag << 6) |
-                (blue << 4) |
-                (green << 2) |
-                red
-            )
+    # Vectorised decoding
+    decoded = decode_array(encoded)
 
-    return best_value
+    # Count unique encoded colours
+    unique_colours = np.unique(encoded).size
 
-def compress_image(image):
-    image = image.convert("RGB")
-    width, height = image.size
+    # NumPy -> Pygame
+    compressed = pygame.image.fromstring(
+        decoded.tobytes(),
+        (width, height),
+        "RGB"
+    )
 
-    original_pixels = image.load()
+    return compressed, unique_colours
 
-    compressed = pygame.Surface((width, height))
-    encoded_values = set()
 
-    for y in range(height):
-        for x in range(width):
-            r, g, b = original_pixels[x, y]
-
-            value = encode(r, g, b)
-            encoded_values.add(value)
-
-            compressed.set_at((x, y), mapCol(value))
-
-    return compressed, len(encoded_values)
+# --------------------------------------------------
+# Image loading
+# --------------------------------------------------
 
 def load_image():
+
     root = Tk()
     root.withdraw()
 
@@ -130,6 +232,7 @@ def load_image():
 
 
 def fit_image(image, max_width, max_height):
+
     width, height = image.get_size()
 
     scale = min(
@@ -142,55 +245,110 @@ def fit_image(image, max_width, max_height):
         (int(width * scale), int(height * scale))
     )
 
+
+# --------------------------------------------------
 # Load image
+# --------------------------------------------------
+
 original = load_image()
 
 if original is None:
     pygame.quit()
     sys.exit()
 
-# Compress
-compressed, unique_colours = compress_image(original)
+original = original.convert("RGB")
 
-original_surface = pygame.image.frombytes(
-    original.convert("RGB").tobytes(),
+width, height = original.size
+
+original_surface = pygame.image.fromstring(
+    original.tobytes(),
     original.size,
     "RGB"
 )
 
-# Fit both images
 original_display = fit_image(
-    original_surface, IMAGE_WIDTH, IMAGE_HEIGHT
+    original_surface,
+    IMAGE_WIDTH,
+    IMAGE_HEIGHT
 )
 
-compressed_display = fit_image(
-    compressed, IMAGE_WIDTH, IMAGE_HEIGHT
-)
 
+# --------------------------------------------------
+# Compression state
+# --------------------------------------------------
+
+dithering = False
+
+
+def update_compression():
+
+    global compressed
+    global unique_colours
+    global compressed_display
+
+    compressed, unique_colours = compress_image(
+        original,
+        dithering
+    )
+
+    compressed_display = fit_image(
+        compressed,
+        IMAGE_WIDTH,
+        IMAGE_HEIGHT
+    )
+
+
+update_compression()
+
+
+# --------------------------------------------------
 # Statistics
-width, height = original.size
+# --------------------------------------------------
+
 pixel_count = width * height
 
 original_bytes = pixel_count * 3
 compressed_bytes = pixel_count
 
+
+# --------------------------------------------------
+# Main loop
+# --------------------------------------------------
+
 running = True
 
 while running:
+
     screen.fill((25, 25, 25))
 
     for event in pygame.event.get():
+
         if event.type == pygame.QUIT:
             running = False
 
+        if event.type == pygame.KEYDOWN:
+
+            if event.key == pygame.K_d:
+
+                dithering = not dithering
+                update_compression()
+
     # Titles
     screen.blit(
-        font.render("ORIGINAL RGB888", True, (255, 255, 255)),
+        font.render(
+            "ORIGINAL RGB888",
+            True,
+            (255, 255, 255)
+        ),
         (20, 15)
     )
 
     screen.blit(
-        font.render("COMPRESSED RGB222+MAG", True, (255, 255, 255)),
+        font.render(
+            "COMPRESSED RGB222+2",
+            True,
+            (255, 255, 255)
+        ),
         (620, 15)
     )
 
@@ -206,18 +364,31 @@ while running:
         f"Compressed raw size: {compressed_bytes:,} bytes",
         f"Storage reduction: {(1 - compressed_bytes/original_bytes)*100:.1f}%",
         f"Unique encoded colours: {unique_colours}/256",
+        f"Dithering: {'ON' if dithering else 'OFF'}",
+        f"Bayer matrix: {BAYER_SIZE}x{BAYER_SIZE}",
+        f"Dither strength: {DITHER_STRENGTH}",
+        "Press D to toggle dithering"
     ]
 
     y = 520
 
     for line in stats:
+
+        colour = (
+            (100, 255, 140)
+            if line.startswith("Dithering:") and dithering
+            else (220, 220, 220)
+        )
+
         screen.blit(
-            small_font.render(line, True, (220, 220, 220)),
+            small_font.render(line, True, colour),
             (20, y)
         )
-        y += 16
+
+        y += 19
 
     pygame.display.flip()
+
 
 pygame.quit()
 sys.exit()
